@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "core/configPins.h"
 
 #define PINGEQUA_HYDRA_SPI_SCK_PIN 40
 #define PINGEQUA_HYDRA_SPI_MISO_PIN 39
@@ -44,6 +45,7 @@ void pingequaHydraRegisterPresets();
 void pingequaHydraPostSetup();
 bool pingequaHydraIsActive();
 PingequaAdvCapDetectResult pingequaAdvAutoDetectCaps();
+void pingequaAdvRefreshCaps(BoardRadioMenu menu);
 PingequaAdvCapDetectResult pingequaAdvGetLastDetectedCap();
 
 void pingequaHydraOnSelect();

@@ -24,6 +24,16 @@ String getMacAddress() {
 
 BruceConfigPins brucePinsSetupDefaults;
 
+static bool s_uartSerialRedirected = false;
+
+void setUartSerialRedirected(bool active) { s_uartSerialRedirected = active; }
+
+bool isUartSerialRedirected() { return s_uartSerialRedirected; }
+
+void __attribute__((weak)) boardRefreshAttachedRadios(BoardRadioMenu menu) { (void)menu; }
+
+static bool presetMatchesLabel(const BruceConfigPins::SPIPinPreset &p, const String &lbl);
+
 void BruceConfigPins::fromJson(JsonObject obj) {
     int count = 0;
     String mac = getMacAddress();
@@ -417,6 +427,7 @@ void BruceConfigPins::saveFile() {
 }
 
 void BruceConfigPins::factoryReset() {
+    manualRfOverride = false;
     FS *fs = &LittleFS;
     fs->rename(String(filepath), "/bak." + String(filepath).substring(1));
     // don't try to mount SD Card if not previously mounted
@@ -446,6 +457,10 @@ void BruceConfigPins::validateConfig() {
     validateSpeakerPins(speaker_bus);
     validateMicPins(mic_bus);
     validateBuzzerPin();
+    if (irTx < -1 || irTx > GPIO_PIN_COUNT) irTx = -1;
+    if (irRx < -1 || irRx > GPIO_PIN_COUNT) irRx = -1;
+    if (rfTx < -1 || rfTx > GPIO_PIN_COUNT) rfTx = -1;
+    if (rfRx < -1 || rfRx > GPIO_PIN_COUNT) rfRx = -1;
 }
 #if !defined(LITE_VERSION)
 void BruceConfigPins::setLoRaPins(SPIPins value) {
@@ -465,8 +480,24 @@ void BruceConfigPins::setSR25RPins(SPIPins value) {
 }
 #endif
 void BruceConfigPins::setCC1101Pins(SPIPins value) {
+    const SPIPinPreset *oldPreset = getActiveRfPreset();
+    if (!oldPreset && rfPresetLabel.length() > 0) {
+        for (const auto &p : CC1101_presets) {
+            if (presetMatchesLabel(p, rfPresetLabel)) {
+                oldPreset = &p;
+                break;
+            }
+        }
+    }
     CC1101_bus = value;
-    if (rfPresetLabel.length() > 0 && findActiveCC1101PresetIndex() < 0) rfPresetLabel = "";
+    manualRfOverride = false;
+    if (findActiveCC1101PresetIndex() < 0) {
+        if (oldPreset && oldPreset->onDeselect) {
+            oldPreset->onDeselect();
+            CC1101_bus = value;
+        }
+        rfPresetLabel = "";
+    }
     validateSpiPins(CC1101_bus);
     saveFile();
 }
@@ -611,6 +642,7 @@ static bool presetMatchesLabel(const BruceConfigPins::SPIPinPreset &p, const Str
     if (lbl.length() == 0) return false;
     if (p.label && lbl == p.label) return true;
     if (p.legacyLabel && lbl == p.legacyLabel) return true;
+    if (p.altLegacyLabel && lbl == p.altLegacyLabel) return true;
     return false;
 }
 
@@ -708,10 +740,17 @@ String BruceConfigPins::formatActiveNrf24Badge() const {
 
 bool BruceConfigPins::hasCustomNonPresetRfWiring() const {
     if (rfModule != CC1101_SPI_MODULE) return false;
-    if (rfPresetLabel.length() > 0) return false;
     if (CC1101_bus.cs < 0) return false;
+    if (findActiveCC1101PresetIndex() >= 0) return false;
     for (const auto &p : CC1101_presets) {
         if (spiBusMatchesPreset(CC1101_bus, p.pins)) return false;
+        if (CC1101_bus.sck == p.pins.sck && CC1101_bus.miso == p.pins.miso &&
+            CC1101_bus.mosi == p.pins.mosi && CC1101_bus.cs == p.pins.cs &&
+            (CC1101_bus.io0 == GPIO_NUM_NC ||
+             (CC1101_bus.io0 == brucePinsSetupDefaults.CC1101_bus.io0 &&
+              p.pins.io0 != brucePinsSetupDefaults.CC1101_bus.io0))) {
+            return false;
+        }
     }
     return true;
 }

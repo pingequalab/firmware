@@ -82,6 +82,14 @@ int getLoraResetPin() { return bruceConfigPins.LoRa_bus.io0; }
 int getLoraCsPin() { return bruceConfigPins.LoRa_bus.cs; }
 
 void clearLoraRadio() {
+    loraInterruptEnabled = false;
+    intlora = false;
+    if (lora1262 || lora1276) {
+        const int irqPin = getLoraIrqPin();
+        if (irqPin >= 0) {
+            detachInterrupt(digitalPinToInterrupt(irqPin));
+        }
+    }
     if (lora1276) {
         delete lora1276;
         lora1276 = nullptr;
@@ -137,6 +145,7 @@ bool startLoraRadio(float bandMHz) {
 
     loraSpi = selectLoraSPIBus();
     clearLoraRadio();
+    loraInterruptEnabled = true;
     const int busyPin = (loraRadioVariant == LoRaRadioVariant::SX1262) ? getLoraBusyPin() : GPIO_NUM_NC;
     if (loraRadioVariant == LoRaRadioVariant::SX1262 && busyPin == GPIO_NUM_NC) {
         Serial.println("Warning: SX1262 selected but BUSY pin is not configured");
@@ -526,6 +535,7 @@ void lorachat() {
     tft.setTextDatum(TL_DATUM);
     loadMessages();
     mainloop();
+    clearLoraRadio();
 }
 
 // settings

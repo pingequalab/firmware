@@ -866,16 +866,23 @@ void setRFModuleMenu() {
 
     if (result == CC1101_SPI_MODULE) {
         if (presetIdx >= 0) {
-            if (applySelectedRfPreset(presetIdx)) return;
+            if (applySelectedRfPreset(presetIdx)) {
+                bruceConfigPins.setManualRfOverride(false);
+                return;
+            }
         } else {
             bruceConfigPins.deselectActiveRfPreset(false);
             if (initRfModule()) {
+                bruceConfigPins.setManualRfOverride(true);
                 bruceConfigPins.setRfModule(CC1101_SPI_MODULE);
                 deinitRfModule();
                 return;
             }
             displayError("CC1101 not found", true);
         }
+        bruceConfigPins.setManualRfOverride(false);
+    } else if (result == M5_RF_MODULE) {
+        bruceConfigPins.setManualRfOverride(true);
     }
     // fallback to "M5 RF433T/R" on explicit selection or unconfigured probe errors
     bruceConfigPins.deselectActiveRfPreset(false);
@@ -1680,8 +1687,14 @@ RELOAD:
     if (opt == 0) return;
     else if (opt == 7) {
         if (changed) {
-            value = points;
-            bruceConfigPins.setSpiPins(value);
+            if (&value == &bruceConfigPins.CC1101_bus) {
+                bruceConfigPins.setCC1101Pins(points);
+            } else if (&value == &bruceConfigPins.NRF24_bus) {
+                bruceConfigPins.setNrf24Pins(points);
+            } else {
+                value = points;
+                bruceConfigPins.setSpiPins(value);
+            }
         }
     } else {
         options = {};

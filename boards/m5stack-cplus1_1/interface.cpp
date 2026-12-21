@@ -145,45 +145,286 @@ void InputHandler(void) {
     SelPress = selPressed;
 }
 
-void stickCPlus11AutoDetectStickRf() {
-    if (sdcardMounted || bruceConfigPins.hasCustomNonPresetRfWiring()) return;
+static bool s_stickCPlus11Present = false;
+static bool s_stickCPlus11DiyVerified = false;
+
+static bool stickCPlus11IsSafeDiyCc1101Bus(const BruceConfigPins::SPIPins &bus) {
+    const int sck = (int)bus.sck;
+    const int miso = (int)bus.miso;
+    const int mosi = (int)bus.mosi;
+    const int cs = (int)bus.cs;
+    const int io0 = (int)bus.io0;
+    const int io2 = (int)bus.io2;
+    if (sck < 0 || miso < 0 || mosi < 0 || cs < 0) return false;
+    if (sck == miso || sck == mosi || sck == cs || miso == mosi || miso == cs || mosi == cs) {
+        return false;
+    }
+    const int sdCs = (bruceConfigPins.SDCARD_bus.cs >= 0) ? (int)bruceConfigPins.SDCARD_bus.cs : 14;
+    auto isForbidden = [&](int p) {
+        if (p == 21 || p == 22 || p == sdCs) return true;
+        if (bruceConfigPins.sys_i2c.sda >= 0 && p == (int)bruceConfigPins.sys_i2c.sda) return true;
+        if (bruceConfigPins.sys_i2c.scl >= 0 && p == (int)bruceConfigPins.sys_i2c.scl) return true;
+        return false;
+    };
+    const int allPins[6] = {sck, miso, mosi, cs, io0, io2};
+    for (int p : allPins) {
+        if (p >= 0 && isForbidden(p)) return false;
+    }
+    return true;
+}
+
+static bool stickCPlus11UartConflictsPins() {
+    if (!isUartSerialRedirected()) return false;
+    const bool checkCustomCc = bruceConfigPins.hasCustomNonPresetRfWiring();
+    auto hit = [&](int p) {
+        if (p < 0) return false;
+        if (p == 0 || p == 25 || p == 26 || p == 32 || p == 33) return true;
+        if (checkCustomCc) {
+            const auto &b = bruceConfigPins.CC1101_bus;
+            if (p == (int)b.sck || p == (int)b.miso || p == (int)b.mosi || p == (int)b.cs ||
+                p == (int)b.io0 || p == (int)b.io2) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return hit((int)bruceConfigPins.uart_bus.rx) || hit((int)bruceConfigPins.uart_bus.tx);
+}
+
+static bool stickCPlus11ProbeDiyCc1101(bool fastOnly) {
+    const auto &bus = bruceConfigPins.CC1101_bus;
+    if (!stickCPlus11IsSafeDiyCc1101Bus(bus)) return false;
+    const int sck = (int)bus.sck, miso = (int)bus.miso, mosi = (int)bus.mosi, cs = (int)bus.cs;
+
+    if (isUartSerialRedirected()) {
+        const int urx = (int)bruceConfigPins.uart_bus.rx, utx = (int)bruceConfigPins.uart_bus.tx;
+        auto matchBus = [&](int u) {
+            return u >= 0 && (u == sck || u == miso || u == mosi || u == cs ||
+                              u == (int)bus.io0 || u == (int)bus.io2);
+        };
+        if (matchBus(urx) || matchBus(utx)) return true;
+    }
+
+    SPIClass *diySpi = acquireSPIBus(bus.sck, bus.miso, bus.mosi);
+    pinMode(cs, OUTPUT);
+    digitalWrite(cs, HIGH);
+
+    if (diySpi != nullptr) {
+        ELECHOUSE_cc1101.setBeginEndLogic(false);
+        ELECHOUSE_cc1101.setSPIinstance(diySpi);
+        ELECHOUSE_cc1101.setSpiPin(sck, miso, mosi, cs);
+        if (!fastOnly) {
+            ELECHOUSE_cc1101.setSres();
+            delay(2);
+        }
+    } else {
+        ELECHOUSE_cc1101.setBeginEndLogic(true);
+        ELECHOUSE_cc1101.setSPIinstance(nullptr);
+        ELECHOUSE_cc1101.setSpiPin(sck, miso, mosi, cs);
+        ELECHOUSE_cc1101.Init();
+    }
+    const uint8_t p1 = ELECHOUSE_cc1101.SpiReadStatus(CC1101_PARTNUM);
+    const uint8_t v1 = ELECHOUSE_cc1101.SpiReadStatus(CC1101_VERSION);
+    const bool ok = (p1 == 0x00 && ELECHOUSE_cc1101.SpiReadStatus(CC1101_PARTNUM) == 0x00 &&
+                     v1 == ELECHOUSE_cc1101.SpiReadStatus(CC1101_VERSION) && v1 > 0x00 && v1 < 0xFF);
+    if (ok) {
+        if (!fastOnly && diySpi != nullptr) {
+            ELECHOUSE_cc1101.SpiWriteReg(CC1101_IOCFG1, 0x2E);
+            ELECHOUSE_cc1101.setSidle();
+        }
+        digitalWrite(cs, HIGH);
+        initCC1101once(diySpi);
+        return true;
+    }
+    digitalWrite(cs, HIGH);
+    pinMode(cs, INPUT);
+    return false;
+}
+
+static void stickCPlus11RunStickRfEngine(bool isMenuRefresh, BoardRadioMenu menu) {
+    if (!isMenuRefresh) {
+        s_stickCPlus11Present = false;
+        s_stickCPlus11DiyVerified = false;
+    }
+    if (sdcardMounted) return;
+    if (isMenuRefresh && menu == BoardRadioMenu::LORA) return;
     if (bruceConfigPins.rfModule == CC1101_SPI_MODULE && bruceConfigPins.CC1101_bus.cs == (gpio_num_t)33) return;
+    if (stickCPlus11UartConflictsPins()) return;
+
+    if (isMenuRefresh && bruceConfigPins.hasManualRfOverride() &&
+        bruceConfigPins.rfModule == CC1101_SPI_MODULE) {
+        bool rawOk = stickCPlus11ProbeDiyCc1101(true);
+        if (!rawOk) rawOk = stickCPlus11ProbeDiyCc1101(false);
+        if (rawOk) {
+            if (bruceConfigPins.hasCustomNonPresetRfWiring()) {
+                s_stickCPlus11DiyVerified = true;
+                s_stickCPlus11Present = false;
+            }
+            return;
+        }
+        bruceConfigPins.setManualRfOverride(false);
+        s_stickCPlus11Present = false;
+        s_stickCPlus11DiyVerified = false;
+    }
+
+    bool hasManualEmptySnapshot = false;
+    BruceConfigPins savedManual;
+    if (isMenuRefresh && bruceConfigPins.hasManualRfOverride() &&
+        bruceConfigPins.rfModule == M5_RF_MODULE && !s_stickCPlus11Present) {
+        if (s_stickCPlus11DiyVerified) {
+            bool diyStill = stickCPlus11ProbeDiyCc1101(true);
+            if (!diyStill) diyStill = stickCPlus11ProbeDiyCc1101(false);
+            if (diyStill) return;
+            s_stickCPlus11DiyVerified = false;
+            bruceConfigPins.setManualRfOverride(false);
+        }
+        savedManual = bruceConfigPins;
+        hasManualEmptySnapshot = true;
+    }
+
+    bool hasUnpluggedDiySnapshot = false;
+    BruceConfigPins savedDiy;
+    if (bruceConfigPins.hasCustomNonPresetRfWiring()) {
+        const bool fastDiy = isMenuRefresh && s_stickCPlus11DiyVerified;
+        bool diyOk = stickCPlus11ProbeDiyCc1101(fastDiy);
+        if (!diyOk && fastDiy) diyOk = stickCPlus11ProbeDiyCc1101(false);
+        if (diyOk) {
+            s_stickCPlus11DiyVerified = true;
+            s_stickCPlus11Present = false;
+            return;
+        }
+        s_stickCPlus11DiyVerified = false;
+        savedDiy = bruceConfigPins;
+        hasUnpluggedDiySnapshot = true;
+    }
+
     const int prevMod = bruceConfigPins.rfModule, prevRange = bruceConfigPins.rfScanRange;
     const String prevLbl = bruceConfigPins.rfPresetLabel;
     const float prevFreq = bruceConfigPins.rfFreq;
+    const gpio_num_t prevCs = bruceConfigPins.CC1101_bus.cs;
+
+    auto persistCPlus11IfChanged = [&]() {
+        if (bruceConfigPins.rfModule != prevMod || bruceConfigPins.rfPresetLabel != prevLbl ||
+            fabsf(bruceConfigPins.rfFreq - prevFreq) > 0.001f || bruceConfigPins.rfScanRange != prevRange ||
+            bruceConfigPins.CC1101_bus.cs != prevCs) {
+            bruceConfigPins.saveFile();
+        }
+    };
+
     SPIClass *ccSpi = acquireSPIBus((gpio_num_t)0, (gpio_num_t)33, (gpio_num_t)32);
-    ELECHOUSE_cc1101.setBeginEndLogic(ccSpi == nullptr);
-    ELECHOUSE_cc1101.setSPIinstance(ccSpi);
-    ELECHOUSE_cc1101.setSpiPin(0, 33, 32, 26);
-    ELECHOUSE_cc1101.setGDO0(25);
-    ELECHOUSE_cc1101.Init();
+    const bool canFastVerify =
+        isMenuRefresh && !hasUnpluggedDiySnapshot && !hasManualEmptySnapshot &&
+        (s_stickCPlus11Present ||
+         (!bruceConfigPins.hasManualRfOverride() && bruceConfigPins.findActiveCC1101PresetIndex() == 1));
+
+    if (canFastVerify) {
+        pinMode(26, OUTPUT);
+        digitalWrite(26, HIGH);
+        pinMode(25, INPUT);
+        if (ccSpi != nullptr) {
+            ELECHOUSE_cc1101.setBeginEndLogic(false);
+            ELECHOUSE_cc1101.setSPIinstance(ccSpi);
+            ELECHOUSE_cc1101.setSpiPin(0, 33, 32, 26);
+            ELECHOUSE_cc1101.setGDO0(25);
+        } else {
+            ELECHOUSE_cc1101.setBeginEndLogic(true);
+            ELECHOUSE_cc1101.setSPIinstance(nullptr);
+            ELECHOUSE_cc1101.setSpiPin(0, 33, 32, 26);
+            ELECHOUSE_cc1101.setGDO0(25);
+            ELECHOUSE_cc1101.Init();
+        }
+        const uint8_t p1 = ELECHOUSE_cc1101.SpiReadStatus(CC1101_PARTNUM);
+        const uint8_t v1 = ELECHOUSE_cc1101.SpiReadStatus(CC1101_VERSION);
+        const bool ok = (p1 == 0x00 && ELECHOUSE_cc1101.SpiReadStatus(CC1101_PARTNUM) == 0x00 &&
+                         v1 == ELECHOUSE_cc1101.SpiReadStatus(CC1101_VERSION) && v1 > 0x00 && v1 < 0xFF);
+        if (ok) {
+            s_stickCPlus11Present = true;
+            digitalWrite(26, HIGH);
+            return;
+        }
+        // Fall through to full setSres() + delay(2) verification before declaring unplug.
+    }
+
+    if (ccSpi != nullptr) {
+        pinMode(26, OUTPUT);
+        digitalWrite(26, HIGH);
+        pinMode(25, INPUT);
+        ELECHOUSE_cc1101.setBeginEndLogic(false);
+        ELECHOUSE_cc1101.setSPIinstance(ccSpi);
+        ELECHOUSE_cc1101.setSpiPin(0, 33, 32, 26);
+        ELECHOUSE_cc1101.setGDO0(25);
+        ELECHOUSE_cc1101.setSres();
+        delay(2);
+    } else {
+        ELECHOUSE_cc1101.setBeginEndLogic(true);
+        ELECHOUSE_cc1101.setSPIinstance(nullptr);
+        ELECHOUSE_cc1101.setSpiPin(0, 33, 32, 26);
+        ELECHOUSE_cc1101.setGDO0(25);
+        ELECHOUSE_cc1101.Init();
+    }
     const uint8_t p1 = ELECHOUSE_cc1101.SpiReadStatus(CC1101_PARTNUM), v1 = ELECHOUSE_cc1101.SpiReadStatus(CC1101_VERSION);
     const bool ok = (p1 == 0x00 && ELECHOUSE_cc1101.SpiReadStatus(CC1101_PARTNUM) == 0x00 &&
                      v1 == ELECHOUSE_cc1101.SpiReadStatus(CC1101_VERSION) && v1 > 0x00 && v1 < 0xFF);
     if (ok && bruceConfigPins.CC1101_presets.size() > 1) {
+        if (canFastVerify && s_stickCPlus11Present && bruceConfigPins.hasManualRfOverride()) {
+            digitalWrite(26, HIGH);
+            return;
+        }
+        s_stickCPlus11Present = true;
+        bruceConfigPins.setManualRfOverride(false);
         ELECHOUSE_cc1101.SpiWriteReg(CC1101_IOCFG1, 0x2E);
         ELECHOUSE_cc1101.setSidle();
         pinMode(26, OUTPUT);
         digitalWrite(26, HIGH);
         bruceConfigPins.applySpiPreset(
-            bruceConfigPins.CC1101_presets[1], false, false, prevMod == CC1101_SPI_MODULE
+            bruceConfigPins.CC1101_presets[1], false, false, !hasUnpluggedDiySnapshot && prevMod == CC1101_SPI_MODULE
         );
     } else {
+        if (canFastVerify) {
+            bruceConfigPins.setManualRfOverride(false);
+        }
+        s_stickCPlus11Present = false;
         pinMode(26, INPUT);
         pinMode(25, INPUT);
-        if (bruceConfigPins.rfModule == CC1101_SPI_MODULE &&
-            (prevLbl == "PINGEQUA Stick RF" || prevLbl == "PINGEQUA Stick RF 424")) {
+        if (hasUnpluggedDiySnapshot) {
+            bruceConfigPins = savedDiy;
+            if (stickCPlus11IsSafeDiyCc1101Bus(savedDiy.CC1101_bus)) {
+                initCC1101once(acquireSPIBus(
+                    savedDiy.CC1101_bus.sck,
+                    savedDiy.CC1101_bus.miso,
+                    savedDiy.CC1101_bus.mosi
+                ));
+            }
+            return;
+        }
+        if (hasManualEmptySnapshot) {
+            bruceConfigPins = savedManual;
+            if (stickCPlus11IsSafeDiyCc1101Bus(savedManual.CC1101_bus)) {
+                initCC1101once(acquireSPIBus(
+                    savedManual.CC1101_bus.sck,
+                    savedManual.CC1101_bus.miso,
+                    savedManual.CC1101_bus.mosi
+                ));
+            }
+            return;
+        }
+        if (!bruceConfigPins.hasManualRfOverride() && bruceConfigPins.rfModule == CC1101_SPI_MODULE &&
+            (prevLbl == "PINGEQUA Stick RF" || prevLbl == "PINGEQUA Stick RF 424" ||
+             bruceConfigPins.CC1101_bus.cs == (gpio_num_t)26)) {
             bruceConfigPins.deselectActiveRfPreset(false);
             bruceConfigPins.rfModule = M5_RF_MODULE;
         }
     }
-    if (bruceConfigPins.rfModule != prevMod || bruceConfigPins.rfPresetLabel != prevLbl ||
-        fabsf(bruceConfigPins.rfFreq - prevFreq) > 0.001f || bruceConfigPins.rfScanRange != prevRange) {
-        bruceConfigPins.saveFile();
-    }
+    persistCPlus11IfChanged();
 }
 
+void stickCPlus11AutoDetectStickRf() { stickCPlus11RunStickRfEngine(false, BoardRadioMenu::RF); }
+
+void stickCPlus11RefreshStickRf(BoardRadioMenu menu) { stickCPlus11RunStickRfEngine(true, menu); }
+
 void _post_setup_gpio() { stickCPlus11AutoDetectStickRf(); }
+
+void boardRefreshAttachedRadios(BoardRadioMenu menu) { stickCPlus11RefreshStickRf(menu); }
 
 void powerOff() { axp192.PowerOff(); }
 #ifndef LITE_VERSION

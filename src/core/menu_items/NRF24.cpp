@@ -13,6 +13,7 @@ static void runNrf24Action(void (*fn)()) {
 }
 
 void NRF24Menu::optionsMenu() {
+    boardRefreshAttachedRadios(BoardRadioMenu::NRF24);
     bool stayInNrfMenu = true;
     int selectedIdx = 0;
     while (stayInNrfMenu) {

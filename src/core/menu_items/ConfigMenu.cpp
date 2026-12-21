@@ -354,6 +354,7 @@ void ConfigMenu::pinsMenu() {
 **  Switch serial output to USB Serial
 **********************************************************************/
 void ConfigMenu::switchToUSBSerial() {
+    setUartSerialRedirected(false);
     USBserial.setSerialOutput(&Serial);
     Serial1.end();
 }
@@ -382,6 +383,7 @@ void ConfigMenu::switchToUARTSerial() {
     pinMode(bruceConfigPins.uart_bus.tx, OUTPUT);
     Serial1.begin(115200, SERIAL_8N1, bruceConfigPins.uart_bus.rx, bruceConfigPins.uart_bus.tx);
     USBserial.setSerialOutput(&Serial1);
+    setUartSerialRedirected(true);
 }
 /*********************************************************************
 **  Function: drawIcon

@@ -14,6 +14,7 @@
 #include "modules/rf/rf_protopirate.h"
 
 void RFMenu::optionsMenu() {
+    boardRefreshAttachedRadios(BoardRadioMenu::RF);
     bool stayInRfMenu = true;
     int selectedIdx = 0;
     while (stayInRfMenu) {

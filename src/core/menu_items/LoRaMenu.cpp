@@ -5,6 +5,7 @@
 #include "modules/lora/LoRaRF.h"
 
 void LoRaMenu::optionsMenu() {
+    boardRefreshAttachedRadios(BoardRadioMenu::LORA);
     bool stayInLoraMenu = true;
     int selectedIdx = 0;
     while (stayInLoraMenu) {

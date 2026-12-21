@@ -22,6 +22,12 @@ enum RFModules {
     CC1101_SPI_MODULE = 1,
 };
 
+enum class BoardRadioMenu : uint8_t {
+    RF = 0,
+    NRF24 = 1,
+    LORA = 2,
+};
+
 // How the microphone is wired. Chosen at runtime (was the MIC_SPM1423 / MIC_INMP441 macros plus
 // the presence of a PIN_BCLK -D); the board picks its default in _setup_gpio(), the user can override it from
 // pinsMenu() without rebuilding.
@@ -225,6 +231,7 @@ public:
         const char *variantLabel = nullptr;
         // Optional legacy /brucePins.conf rfPreset label for seamless upgrade compatibility.
         const char *legacyLabel = nullptr;
+        const char *altLegacyLabel = nullptr;
     };
 
     const char *filepath = "/brucePins.conf";
@@ -280,6 +287,7 @@ public:
     int rfFxdFreq = 1;
     int rfScanRange = 3;
     String rfPresetLabel = "";
+    bool manualRfOverride = false;
 
     // iButton Pin
     int iButton = 0;
@@ -355,6 +363,8 @@ public:
     void syncPresetVariantForFrequency(float mhz);
     String formatActiveRfBadge(float mhz) const;
     String formatActiveNrf24Badge() const;
+    void setManualRfOverride(bool active) { manualRfOverride = active; }
+    bool hasManualRfOverride() const { return manualRfOverride; }
     bool hasCustomNonPresetRfWiring() const;
     int findActiveCC1101PresetIndex() const;
     int findActiveNRF24PresetIndex() const;
@@ -405,3 +415,6 @@ inline void applyBoardDefault(T &cur, const T &genericDefault, const T &boardDef
 
 void applyActiveRfBandSwitch(float frequencyMHz);
 void resetActiveRfBandSwitchCache();
+void boardRefreshAttachedRadios(BoardRadioMenu menu);
+void setUartSerialRedirected(bool active);
+bool isUartSerialRedirected();

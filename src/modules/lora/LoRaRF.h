@@ -12,5 +12,6 @@ void chfreq();
 void selectLoraRadioMenu();
 float getConfiguredLoraFreqMHz();
 const char *getConfiguredLoraRadioName();
+void clearLoraRadio();
 #endif
 #endif

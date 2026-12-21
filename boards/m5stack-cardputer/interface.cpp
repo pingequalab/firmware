@@ -146,6 +146,7 @@ void _setup_gpio() {
             GPIO_NUM_NC
         };
         capCc.legacyLabel = "M5 Cap";
+        capCc.altLegacyLabel = "Cap CC1101";
         bruceConfigPins.CC1101_presets = {capCc};
     }
 #endif
@@ -247,6 +248,8 @@ void _post_setup_gpio() {
     attachInterruptArg(digitalPinToInterrupt(11), gpio_isr_handler, nullptr, CHANGE);
     tca.enableInterrupts();
 }
+
+void boardRefreshAttachedRadios(BoardRadioMenu menu) { pingequaAdvRefreshCaps(menu); }
 
 /*********************************************************************
 ** Function: setBrightness
