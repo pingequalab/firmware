@@ -153,15 +153,14 @@ void _setup_gpio() {
 
     //    Keyboard.begin();
     pinMode(0, INPUT);
-    UseTCA8418 = pingequaHydraProbeAdvTca8418();
-    if (UseTCA8418) {
-        pingequaHydraRegisterPresets();
-        pingequaHydraPreStorageSetup();
-    } else {
-        pinMode(5, OUTPUT);
-        // Set GPIO5 HIGH for SD card compatibility (thx for the tip @bmorcelli & 7h30th3r0n3)
-        digitalWrite(5, HIGH);
-    }
+    // Park MicroSD CS (G12) HIGH and shared-SPI Cap CS lines (G5/G6/G13) with passive weak pull-ups
+    // across Cardputer & Cardputer-ADV without early I2C probing or push-pull contention against
+    // Hydra GDO0 (G5), SX1262 BUSY (G6), or Scout Cap UART (G4 stays untouched per C-01).
+    pinMode(12, OUTPUT);
+    digitalWrite(12, HIGH);
+    pinMode(5, INPUT_PULLUP);
+    pinMode(6, INPUT_PULLUP);
+    pinMode(13, INPUT_PULLUP);
 }
 volatile bool kb_interrupt = false;
 void IRAM_ATTR gpio_isr_handler(void *arg) {
@@ -240,16 +239,27 @@ void _post_setup_gpio() {
     applyBoardDefault(bruceConfigPins.NRF24_bus.cs, brucePinsSetupDefaults.NRF24_bus.cs, (gpio_num_t)6);
     applyBoardDefault(bruceConfigPins.NRF24_bus.io0, brucePinsSetupDefaults.NRF24_bus.io0, (gpio_num_t)4);
 
-    pingequaHydraPostSetup();
+    if (bruceConfigPins.NRF24_bus.cs >= 0 && (int)bruceConfigPins.NRF24_bus.cs < GPIO_PIN_COUNT) {
+        pinMode(bruceConfigPins.NRF24_bus.cs, INPUT_PULLUP);
+    }
+#if !defined(LITE_VERSION)
+    if (bruceConfigPins.LoRa_bus.cs >= 0 && (int)bruceConfigPins.LoRa_bus.cs < GPIO_PIN_COUNT) {
+        pinMode(bruceConfigPins.LoRa_bus.cs, INPUT_PULLUP);
+    }
+#endif
 
     tca.matrix(7, 8);
     tca.flush();
     pinMode(11, INPUT);
     attachInterruptArg(digitalPinToInterrupt(11), gpio_isr_handler, nullptr, CHANGE);
     tca.enableInterrupts();
+
+    pingequaHydraRegisterPresets();
 }
 
 void boardRefreshAttachedRadios(BoardRadioMenu menu) { pingequaAdvRefreshCaps(menu); }
+
+void boardEnsureRadiosProbed(BoardRadioMenu menu) { pingequaAdvEnsureProbed(menu); }
 
 /*********************************************************************
 ** Function: setBrightness

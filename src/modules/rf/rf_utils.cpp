@@ -308,6 +308,9 @@ bool isLegacyCapCc1101Active(int capSsPin) {
 }
 
 bool initRfModule(String mode, float frequency) {
+    if (mode != "probe") {
+        boardEnsureRadiosProbed(BoardRadioMenu::RF);
+    }
     // use default frequency if no one is passed
     if (!frequency) frequency = bruceConfigPins.rfFreq;
 

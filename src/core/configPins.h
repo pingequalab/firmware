@@ -334,9 +334,9 @@ public:
     void setSpiPins(SPIPins value);
     void setI2CPins(I2CPins value);
     void setUARTPins(UARTPins value);
-    void validateSpiPins(SPIPins value);
-    void validateI2CPins(I2CPins value);
-    void validateUARTPins(UARTPins value);
+    void validateSpiPins(SPIPins &value);
+    void validateI2CPins(I2CPins &value);
+    void validateUARTPins(UARTPins &value);
 
     // Screen Rotation
     void setRotation(int value);
@@ -416,5 +416,6 @@ inline void applyBoardDefault(T &cur, const T &genericDefault, const T &boardDef
 void applyActiveRfBandSwitch(float frequencyMHz);
 void resetActiveRfBandSwitchCache();
 void boardRefreshAttachedRadios(BoardRadioMenu menu);
+void boardEnsureRadiosProbed(BoardRadioMenu menu);
 void setUartSerialRedirected(bool active);
 bool isUartSerialRedirected();

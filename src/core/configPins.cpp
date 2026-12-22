@@ -32,6 +32,8 @@ bool isUartSerialRedirected() { return s_uartSerialRedirected; }
 
 void __attribute__((weak)) boardRefreshAttachedRadios(BoardRadioMenu menu) { (void)menu; }
 
+void __attribute__((weak)) boardEnsureRadiosProbed(BoardRadioMenu menu) { (void)menu; }
+
 static bool presetMatchesLabel(const BruceConfigPins::SPIPinPreset &p, const String &lbl);
 
 void BruceConfigPins::fromJson(JsonObject obj) {
@@ -457,10 +459,10 @@ void BruceConfigPins::validateConfig() {
     validateSpeakerPins(speaker_bus);
     validateMicPins(mic_bus);
     validateBuzzerPin();
-    if (irTx < -1 || irTx > GPIO_PIN_COUNT) irTx = -1;
-    if (irRx < -1 || irRx > GPIO_PIN_COUNT) irRx = -1;
-    if (rfTx < -1 || rfTx > GPIO_PIN_COUNT) rfTx = -1;
-    if (rfRx < -1 || rfRx > GPIO_PIN_COUNT) rfRx = -1;
+    if (irTx < -1 || irTx >= GPIO_PIN_COUNT) irTx = -1;
+    if (irRx < -1 || irRx >= GPIO_PIN_COUNT) irRx = -1;
+    if (rfTx < -1 || rfTx >= GPIO_PIN_COUNT) rfTx = -1;
+    if (rfRx < -1 || rfRx >= GPIO_PIN_COUNT) rfRx = -1;
 }
 #if !defined(LITE_VERSION)
 void BruceConfigPins::setLoRaPins(SPIPins value) {
@@ -534,23 +536,23 @@ void BruceConfigPins::setUARTPins(UARTPins value) {
     validateUARTPins(value);
     saveFile();
 }
-void BruceConfigPins::validateSpiPins(SPIPins value) {
-    if (value.sck < 0 || value.sck > GPIO_PIN_COUNT) value.sck = GPIO_NUM_NC;
-    if (value.miso < 0 || value.miso > GPIO_PIN_COUNT) value.miso = GPIO_NUM_NC;
-    if (value.mosi < 0 || value.mosi > GPIO_PIN_COUNT) value.mosi = GPIO_NUM_NC;
-    if (value.cs < 0 || value.cs > GPIO_PIN_COUNT) value.cs = GPIO_NUM_NC;
-    if (value.io0 < 0 || value.io0 > GPIO_PIN_COUNT) value.io0 = GPIO_NUM_NC;
-    if (value.io2 < 0 || value.io2 > GPIO_PIN_COUNT) value.io2 = GPIO_NUM_NC;
+void BruceConfigPins::validateSpiPins(SPIPins &value) {
+    if (value.sck < 0 || value.sck >= GPIO_PIN_COUNT) value.sck = GPIO_NUM_NC;
+    if (value.miso < 0 || value.miso >= GPIO_PIN_COUNT) value.miso = GPIO_NUM_NC;
+    if (value.mosi < 0 || value.mosi >= GPIO_PIN_COUNT) value.mosi = GPIO_NUM_NC;
+    if (value.cs < 0 || value.cs >= GPIO_PIN_COUNT) value.cs = GPIO_NUM_NC;
+    if (value.io0 < 0 || value.io0 >= GPIO_PIN_COUNT) value.io0 = GPIO_NUM_NC;
+    if (value.io2 < 0 || value.io2 >= GPIO_PIN_COUNT) value.io2 = GPIO_NUM_NC;
 }
 
-void BruceConfigPins::validateI2CPins(I2CPins value) {
-    if (value.sda < 0 || value.sda > GPIO_PIN_COUNT) value.sda = GPIO_NUM_NC;
-    if (value.scl < 0 || value.scl > GPIO_PIN_COUNT) value.scl = GPIO_NUM_NC;
+void BruceConfigPins::validateI2CPins(I2CPins &value) {
+    if (value.sda < 0 || value.sda >= GPIO_PIN_COUNT) value.sda = GPIO_NUM_NC;
+    if (value.scl < 0 || value.scl >= GPIO_PIN_COUNT) value.scl = GPIO_NUM_NC;
 }
 
-void BruceConfigPins::validateUARTPins(UARTPins value) {
-    if (value.rx < 0 || value.rx > GPIO_PIN_COUNT) value.rx = GPIO_NUM_NC;
-    if (value.tx < 0 || value.tx > GPIO_PIN_COUNT) value.tx = GPIO_NUM_NC;
+void BruceConfigPins::validateUARTPins(UARTPins &value) {
+    if (value.rx < 0 || value.rx >= GPIO_PIN_COUNT) value.rx = GPIO_NUM_NC;
+    if (value.tx < 0 || value.tx >= GPIO_PIN_COUNT) value.tx = GPIO_NUM_NC;
 }
 
 void BruceConfigPins::setRotation(int value) {

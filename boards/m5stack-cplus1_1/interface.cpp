@@ -147,6 +147,7 @@ void InputHandler(void) {
 
 static bool s_stickCPlus11Present = false;
 static bool s_stickCPlus11DiyVerified = false;
+static bool s_stickCPlus11HasProbedOnce = false;
 
 static bool stickCPlus11IsSafeDiyCc1101Bus(const BruceConfigPins::SPIPins &bus) {
     const int sck = (int)bus.sck;
@@ -168,6 +169,7 @@ static bool stickCPlus11IsSafeDiyCc1101Bus(const BruceConfigPins::SPIPins &bus) 
     };
     const int allPins[6] = {sck, miso, mosi, cs, io0, io2};
     for (int p : allPins) {
+        if (p >= GPIO_PIN_COUNT) return false;
         if (p >= 0 && isForbidden(p)) return false;
     }
     return true;
@@ -250,6 +252,8 @@ static void stickCPlus11RunStickRfEngine(bool isMenuRefresh, BoardRadioMenu menu
     if (isMenuRefresh && menu == BoardRadioMenu::LORA) return;
     if (bruceConfigPins.rfModule == CC1101_SPI_MODULE && bruceConfigPins.CC1101_bus.cs == (gpio_num_t)33) return;
     if (stickCPlus11UartConflictsPins()) return;
+    const bool useFastRefresh = isMenuRefresh && s_stickCPlus11HasProbedOnce;
+    s_stickCPlus11HasProbedOnce = true;
 
     if (isMenuRefresh && bruceConfigPins.hasManualRfOverride() &&
         bruceConfigPins.rfModule == CC1101_SPI_MODULE) {
@@ -285,7 +289,7 @@ static void stickCPlus11RunStickRfEngine(bool isMenuRefresh, BoardRadioMenu menu
     bool hasUnpluggedDiySnapshot = false;
     BruceConfigPins savedDiy;
     if (bruceConfigPins.hasCustomNonPresetRfWiring()) {
-        const bool fastDiy = isMenuRefresh && s_stickCPlus11DiyVerified;
+        const bool fastDiy = useFastRefresh && s_stickCPlus11DiyVerified;
         bool diyOk = stickCPlus11ProbeDiyCc1101(fastDiy);
         if (!diyOk && fastDiy) diyOk = stickCPlus11ProbeDiyCc1101(false);
         if (diyOk) {
@@ -313,7 +317,7 @@ static void stickCPlus11RunStickRfEngine(bool isMenuRefresh, BoardRadioMenu menu
 
     SPIClass *ccSpi = acquireSPIBus((gpio_num_t)0, (gpio_num_t)33, (gpio_num_t)32);
     const bool canFastVerify =
-        isMenuRefresh && !hasUnpluggedDiySnapshot && !hasManualEmptySnapshot &&
+        useFastRefresh && !hasUnpluggedDiySnapshot && !hasManualEmptySnapshot &&
         (s_stickCPlus11Present ||
          (!bruceConfigPins.hasManualRfOverride() && bruceConfigPins.findActiveCC1101PresetIndex() == 1));
 
@@ -370,6 +374,15 @@ static void stickCPlus11RunStickRfEngine(bool isMenuRefresh, BoardRadioMenu menu
             digitalWrite(26, HIGH);
             return;
         }
+        const auto prevNrfBus = bruceConfigPins.NRF24_bus;
+        auto eqNrf = [](const BruceConfigPins::SPIPins &a, const BruceConfigPins::SPIPins &b) {
+            return a.sck == b.sck && a.miso == b.miso && a.mosi == b.mosi && a.cs == b.cs &&
+                   a.io0 == b.io0 && a.io2 == b.io2;
+        };
+        const bool preserveCustomNrf =
+            (prevNrfBus.cs >= 0 && (int)prevNrfBus.cs < GPIO_PIN_COUNT &&
+             !eqNrf(prevNrfBus, brucePinsSetupDefaults.NRF24_bus) &&
+             !eqNrf(prevNrfBus, bruceConfigPins.CC1101_presets[1].companionPins));
         s_stickCPlus11Present = true;
         bruceConfigPins.setManualRfOverride(false);
         ELECHOUSE_cc1101.SpiWriteReg(CC1101_IOCFG1, 0x2E);
@@ -379,6 +392,7 @@ static void stickCPlus11RunStickRfEngine(bool isMenuRefresh, BoardRadioMenu menu
         bruceConfigPins.applySpiPreset(
             bruceConfigPins.CC1101_presets[1], false, false, !hasUnpluggedDiySnapshot && prevMod == CC1101_SPI_MODULE
         );
+        if (preserveCustomNrf) bruceConfigPins.NRF24_bus = prevNrfBus;
     } else {
         if (canFastVerify) {
             bruceConfigPins.setManualRfOverride(false);
@@ -418,13 +432,21 @@ static void stickCPlus11RunStickRfEngine(bool isMenuRefresh, BoardRadioMenu menu
     persistCPlus11IfChanged();
 }
 
-void stickCPlus11AutoDetectStickRf() { stickCPlus11RunStickRfEngine(false, BoardRadioMenu::RF); }
+void stickCPlus11AutoDetectStickRf() {
+    s_stickCPlus11HasProbedOnce = false;
+    stickCPlus11RunStickRfEngine(false, BoardRadioMenu::RF);
+}
 
 void stickCPlus11RefreshStickRf(BoardRadioMenu menu) { stickCPlus11RunStickRfEngine(true, menu); }
 
-void _post_setup_gpio() { stickCPlus11AutoDetectStickRf(); }
+void stickCPlus11EnsureStickRfProbed(BoardRadioMenu menu) {
+    if (menu == BoardRadioMenu::LORA || s_stickCPlus11HasProbedOnce) return;
+    stickCPlus11RunStickRfEngine(true, menu);
+}
 
 void boardRefreshAttachedRadios(BoardRadioMenu menu) { stickCPlus11RefreshStickRf(menu); }
+
+void boardEnsureRadiosProbed(BoardRadioMenu menu) { stickCPlus11EnsureStickRfProbed(menu); }
 
 void powerOff() { axp192.PowerOff(); }
 #ifndef LITE_VERSION

@@ -6,7 +6,6 @@
 #endif
 #include "modules/rf/rf_utils.h"
 #include <ELECHOUSE_CC1101_SRC_DRV.h>
-#include <Wire.h>
 #include <globals.h>
 
 #ifndef CC1101_IOCFG2
@@ -22,15 +21,29 @@
 #define CC1101_VERSION 0x31
 #endif
 
-#define PINGEQUA_ADV_TCA8418_ADDR 0x34
-#define PINGEQUA_ADV_TCA8418_SDA 8
-#define PINGEQUA_ADV_TCA8418_SCL 9
-
 extern bool UseTCA8418;
 static PingequaAdvCapDetectResult s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
 static bool s_m5CapPowerEnPowered = false;
+static uint8_t s_advProbedMask = 0;
 
 PingequaAdvCapDetectResult pingequaAdvGetLastDetectedCap() { return s_lastAdvCapDetect; }
+
+uint8_t pingequaAdvGetProbedMask() { return s_advProbedMask; }
+
+void pingequaAdvResetProbeState() {
+    s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
+    s_m5CapPowerEnPowered = false;
+    s_advProbedMask = 0;
+}
+
+static uint8_t advRequiredProbeBits(BoardRadioMenu menu) {
+    switch (menu) {
+        case BoardRadioMenu::NRF24: return PINGEQUA_ADV_PROBE_BIT_HYDRA;
+        case BoardRadioMenu::LORA: return PINGEQUA_ADV_PROBE_BIT_LORA;
+        case BoardRadioMenu::RF:
+        default: return PINGEQUA_ADV_PROBE_MASK_ALL;
+    }
+}
 
 static bool spiPinsEqual(const BruceConfigPins::SPIPins &a, const BruceConfigPins::SPIPins &b) {
     return a.sck == b.sck && a.miso == b.miso && a.mosi == b.mosi && a.cs == b.cs && a.io0 == b.io0 &&
@@ -45,21 +58,6 @@ static void deassertSdCardCs() {
     digitalWrite(sdCs, HIGH);
 }
 
-bool pingequaHydraProbeAdvTca8418() {
-    Wire1.begin(PINGEQUA_ADV_TCA8418_SDA, PINGEQUA_ADV_TCA8418_SCL);
-    bool found = false;
-    for (int attempt = 0; attempt < 3; attempt++) {
-        Wire1.beginTransmission(PINGEQUA_ADV_TCA8418_ADDR);
-        if (Wire1.endTransmission() == 0) {
-            found = true;
-            break;
-        }
-        if (attempt < 2) delay(10);
-    }
-    Wire1.end();
-    return found;
-}
-
 bool pingequaHydraIsActive() {
     if (!UseTCA8418) return false;
     return bruceConfigPins.rfModule == CC1101_SPI_MODULE &&
@@ -68,20 +66,6 @@ bool pingequaHydraIsActive() {
            bruceConfigPins.CC1101_bus.mosi == (gpio_num_t)PINGEQUA_HYDRA_SPI_MOSI_PIN &&
            bruceConfigPins.CC1101_bus.cs == (gpio_num_t)PINGEQUA_HYDRA_CC1101_CS_PIN &&
            bruceConfigPins.CC1101_bus.io0 == (gpio_num_t)PINGEQUA_HYDRA_CC1101_GDO0_PIN;
-}
-
-void pingequaHydraPreStorageSetup() {
-    s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
-    s_m5CapPowerEnPowered = false;
-    if (!UseTCA8418) return;
-    // Safe pre-SD state across Hydra RF, official M5 Cap, and Scout Cap v1.0 (zero G4 drive; weak pullup parks CS=5/6/13).
-    pinMode(PINGEQUA_M5CAP_POWER_EN_PIN, INPUT);
-    pinMode(PINGEQUA_HYDRA_NRF24_CE_PIN, INPUT);
-    pinMode(PINGEQUA_HYDRA_CC1101_GDO0_PIN, INPUT_PULLUP);
-    pinMode(PINGEQUA_HYDRA_NRF24_CS_PIN, INPUT_PULLUP);
-    pinMode(PINGEQUA_HYDRA_CC1101_CS_PIN, INPUT_PULLUP);
-    pinMode(PINGEQUA_HYDRA_SW_PIN, INPUT);
-    deassertSdCardCs();
 }
 
 void pingequaHydraOnSelect() {
@@ -383,6 +367,19 @@ static bool fastVerifyAdvLora1262Present() {
     return valid;
 }
 
+static bool isCustomAdvDiyNrf24Bus(const BruceConfigPins::SPIPins &bus) {
+    if (bus.cs < 0 || (int)bus.cs >= GPIO_PIN_COUNT) return false;
+    const BruceConfigPins::SPIPins advDefaultNrf(
+        (gpio_num_t)PINGEQUA_HYDRA_SPI_SCK_PIN,
+        (gpio_num_t)PINGEQUA_HYDRA_SPI_MISO_PIN,
+        (gpio_num_t)PINGEQUA_HYDRA_SPI_MOSI_PIN,
+        (gpio_num_t)PINGEQUA_HYDRA_NRF24_CS_PIN,
+        (gpio_num_t)PINGEQUA_HYDRA_NRF24_CE_PIN,
+        GPIO_NUM_NC
+    );
+    return !spiPinsEqual(bus, advDefaultNrf);
+}
+
 static bool isSafeAdvDiyCc1101Bus(const BruceConfigPins::SPIPins &bus) {
     const int sck = (int)bus.sck;
     const int miso = (int)bus.miso;
@@ -391,6 +388,9 @@ static bool isSafeAdvDiyCc1101Bus(const BruceConfigPins::SPIPins &bus) {
     const int io0 = (int)bus.io0;
     const int io2 = (int)bus.io2;
     if (sck < 0 || miso < 0 || mosi < 0 || cs < 0) return false;
+    if (sck >= GPIO_PIN_COUNT || miso >= GPIO_PIN_COUNT || mosi >= GPIO_PIN_COUNT || cs >= GPIO_PIN_COUNT) {
+        return false;
+    }
     if (sck == miso || sck == mosi || sck == cs || miso == mosi || miso == cs || mosi == cs) {
         return false;
     }
@@ -405,6 +405,7 @@ static bool isSafeAdvDiyCc1101Bus(const BruceConfigPins::SPIPins &bus) {
     };
     const int allPins[6] = {sck, miso, mosi, cs, io0, io2};
     for (int p : allPins) {
+        if (p >= GPIO_PIN_COUNT) return false;
         if (p >= 0 && isForbidden(p)) return false;
     }
     return true;
@@ -691,12 +692,17 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
     if (!UseTCA8418) {
         s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
         s_m5CapPowerEnPowered = false;
+        s_advProbedMask = 0;
         return s_lastAdvCapDetect;
     }
     pingequaHydraRegisterPresets();
     if (advUartConflictsCapPins()) {
         return s_lastAdvCapDetect;
     }
+
+    const uint8_t reqBits = advRequiredProbeBits(menu);
+    const bool domainAlreadyProbed = ((s_advProbedMask & reqBits) == reqBits);
+    const bool useFastRefresh = isMenuRefresh && domainAlreadyProbed;
 
     if (isMenuRefresh && bruceConfigPins.hasManualRfOverride() &&
         bruceConfigPins.rfModule == CC1101_SPI_MODULE) {
@@ -722,6 +728,7 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
             if (bruceConfigPins.hasCustomNonPresetRfWiring()) {
                 s_lastAdvCapDetect = PingequaAdvCapDetectResult::SKIPPED_CUSTOM_DIY;
             }
+            s_advProbedMask |= reqBits;
             return s_lastAdvCapDetect;
         }
         bruceConfigPins.setManualRfOverride(false);
@@ -743,6 +750,7 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
             bool diyStill = probeCustomDiyCc1101(true);
             if (!diyStill) diyStill = probeCustomDiyCc1101(false);
             if (diyStill) {
+                s_advProbedMask |= reqBits;
                 return s_lastAdvCapDetect;
             }
             s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
@@ -775,14 +783,15 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
             pinMode(PINGEQUA_M5CAP_LORA_BUSY_PIN, INPUT);
         }
         const bool fastDiy =
-            isMenuRefresh && (s_lastAdvCapDetect == PingequaAdvCapDetectResult::SKIPPED_CUSTOM_DIY);
+            useFastRefresh && (s_lastAdvCapDetect == PingequaAdvCapDetectResult::SKIPPED_CUSTOM_DIY);
         bool diyPresent = probeCustomDiyCc1101(fastDiy);
         if (!diyPresent && fastDiy) {
             diyPresent = probeCustomDiyCc1101(false);
         }
         if (diyPresent) {
             s_lastAdvCapDetect = PingequaAdvCapDetectResult::SKIPPED_CUSTOM_DIY;
-            if (!isMenuRefresh) {
+            s_advProbedMask = PINGEQUA_ADV_PROBE_MASK_ALL;
+            if (!useFastRefresh) {
                 Serial.println("[CAP_DETECT] result=SKIPPED_CUSTOM_DIY");
             }
             return s_lastAdvCapDetect;
@@ -829,12 +838,13 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
     };
 
     bool fullFourStateRescan = !isMenuRefresh;
-    if (isMenuRefresh && !hasUnpluggedDiySnapshot && !hasManualEmptySnapshot) {
+    if (useFastRefresh && !hasUnpluggedDiySnapshot && !hasManualEmptySnapshot) {
         PingequaAdvCapDetectResult effectiveLast = s_lastAdvCapDetect;
         if (effectiveLast == PingequaAdvCapDetectResult::NONE && !bruceConfigPins.hasManualRfOverride()) {
-            if (pingequaHydraIsActive()) {
+            if (((s_advProbedMask & PINGEQUA_ADV_PROBE_BIT_HYDRA) != 0) && pingequaHydraIsActive()) {
                 effectiveLast = PingequaAdvCapDetectResult::HYDRA_RF;
-            } else if (bruceConfigPins.rfModule == CC1101_SPI_MODULE &&
+            } else if (((s_advProbedMask & PINGEQUA_ADV_PROBE_BIT_CAP_CC) != 0) &&
+                       bruceConfigPins.rfModule == CC1101_SPI_MODULE &&
                        bruceConfigPins.CC1101_bus.cs == (gpio_num_t)PINGEQUA_M5CAP_CC1101_CS_PIN) {
                 effectiveLast = PingequaAdvCapDetectResult::M5_CAP_CC1101;
             }
@@ -912,10 +922,17 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
         if (silentProbeHydraCc1101OnCs13()) {
             bruceConfigPins.setManualRfOverride(false);
             if (bruceConfigPins.irRx == 3) bruceConfigPins.irRx = 1;
+            const bool preserveDiyNrf = isCustomAdvDiyNrf24Bus(prevNrfBus);
             for (const auto &p : bruceConfigPins.CC1101_presets) {
                 if (p.label && strcmp(p.label, "PINGEQUA Hydra RF 424") == 0) {
                     bruceConfigPins.applySpiPreset(p, false, false, true);
                     break;
+                }
+            }
+            if (preserveDiyNrf) {
+                bruceConfigPins.NRF24_bus = prevNrfBus;
+                if (bruceConfigPins.rfidModule != ST25R3916_SPI_MODULE) {
+                    pinMode(PINGEQUA_HYDRA_NRF24_CS_PIN, INPUT_PULLUP);
                 }
             }
             initCC1101once(acquireSPIBus(
@@ -925,6 +942,7 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
             ));
             persistIfChanged();
             s_lastAdvCapDetect = PingequaAdvCapDetectResult::HYDRA_RF;
+            s_advProbedMask = PINGEQUA_ADV_PROBE_MASK_ALL;
             Serial.printf(
                 "[CAP_DETECT] result=HYDRA_RF preset=\"%s\" freq=%.2f elapsed=%luus\n",
                 bruceConfigPins.rfPresetLabel.c_str(),
@@ -939,7 +957,15 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
         s_m5CapPowerEnPowered = false;
         pinMode(PINGEQUA_M5CAP_POWER_EN_PIN, INPUT);
         pinMode(PINGEQUA_HYDRA_CC1101_CS_PIN, INPUT);
-        if (bruceConfigPins.rfidModule != ST25R3916_SPI_MODULE) {
+        const bool anyCapUnprobed =
+            ((s_advProbedMask & (PINGEQUA_ADV_PROBE_BIT_LORA | PINGEQUA_ADV_PROBE_BIT_CAP_CC)) !=
+             (PINGEQUA_ADV_PROBE_BIT_LORA | PINGEQUA_ADV_PROBE_BIT_CAP_CC));
+        if (anyCapUnprobed) {
+            pinMode(PINGEQUA_M5CAP_LORA_CS_PIN, INPUT_PULLUP);
+            if (bruceConfigPins.rfidModule != ST25R3916_SPI_MODULE) {
+                pinMode(PINGEQUA_HYDRA_NRF24_CS_PIN, INPUT_PULLUP);
+            }
+        } else if (bruceConfigPins.rfidModule != ST25R3916_SPI_MODULE) {
             pinMode(PINGEQUA_HYDRA_NRF24_CS_PIN, INPUT);
         }
         if (hasUnpluggedDiySnapshot) {
@@ -960,15 +986,26 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
                     savedManual.CC1101_bus.mosi
                 ));
             }
+        } else if (!bruceConfigPins.hasManualRfOverride() && pingequaHydraIsActive()) {
+            bruceConfigPins.deselectActiveRfPreset(false);
+            bruceConfigPins.rfModule = M5_RF_MODULE;
+            bruceConfigPins.CC1101_bus.cs = GPIO_NUM_NC;
+            persistIfChanged();
         }
         deassertSdCardCs();
-        s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
+        s_advProbedMask |= PINGEQUA_ADV_PROBE_BIT_HYDRA;
+        if (s_lastAdvCapDetect == PingequaAdvCapDetectResult::HYDRA_RF) {
+            s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
+        }
         return s_lastAdvCapDetect;
     }
 
     // Step 2: Pulse G3 LOW (250us >= 100us SX1262 NRESET spec) then HIGH for 10ms so SX1262 deterministically
     // resets into STDBY_RC (BUSY=LOW) across warm reboots, or enables M5 Cap CC1101 DC-DC.
-    pinMode(PINGEQUA_HYDRA_CC1101_CS_PIN, INPUT);
+    pinMode(
+        PINGEQUA_HYDRA_CC1101_CS_PIN,
+        ((s_advProbedMask & PINGEQUA_ADV_PROBE_BIT_HYDRA) == 0) ? INPUT_PULLUP : INPUT
+    );
     pinMode(PINGEQUA_HYDRA_NRF24_CE_PIN, INPUT);
     pinMode(PINGEQUA_M5CAP_LORA_CS_PIN, INPUT_PULLUP);
     pinMode(PINGEQUA_HYDRA_NRF24_CS_PIN, INPUT_PULLUP);
@@ -987,14 +1024,16 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
         bruceConfigPins.deselectActiveRfPreset(false);
         bruceConfigPins.rfModule = M5_RF_MODULE;
         bruceConfigPins.CC1101_bus.cs = GPIO_NUM_NC;
-        bruceConfigPins.NRF24_bus = {
-            (gpio_num_t)PINGEQUA_HYDRA_SPI_SCK_PIN,
-            (gpio_num_t)PINGEQUA_HYDRA_SPI_MISO_PIN,
-            (gpio_num_t)PINGEQUA_HYDRA_SPI_MOSI_PIN,
-            (gpio_num_t)PINGEQUA_HYDRA_NRF24_CS_PIN,
-            (gpio_num_t)PINGEQUA_HYDRA_NRF24_CE_PIN,
-            GPIO_NUM_NC
-        };
+        if (!isCustomAdvDiyNrf24Bus(prevNrfBus)) {
+            bruceConfigPins.NRF24_bus = {
+                (gpio_num_t)PINGEQUA_HYDRA_SPI_SCK_PIN,
+                (gpio_num_t)PINGEQUA_HYDRA_SPI_MISO_PIN,
+                (gpio_num_t)PINGEQUA_HYDRA_SPI_MOSI_PIN,
+                (gpio_num_t)PINGEQUA_HYDRA_NRF24_CS_PIN,
+                (gpio_num_t)PINGEQUA_HYDRA_NRF24_CE_PIN,
+                GPIO_NUM_NC
+            };
+        }
 #if !defined(LITE_VERSION)
         if (bruceConfigPins.ST25R_bus.cs == (gpio_num_t)PINGEQUA_M5CAP_NFC_CS_PIN) {
             if (bruceConfigPins.rfidModule == ST25R3916_SPI_MODULE) {
@@ -1026,9 +1065,52 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
 
         persistIfChanged();
         s_lastAdvCapDetect = PingequaAdvCapDetectResult::M5_CAP_LORA_1262;
+        s_advProbedMask = PINGEQUA_ADV_PROBE_MASK_ALL;
         Serial.printf(
             "[CAP_DETECT] result=M5_CAP_LORA_1262 elapsed=%luus\n", (unsigned long)(micros() - t0)
         );
+        return s_lastAdvCapDetect;
+    }
+
+    if (!runStep2BCc1101) {
+        s_m5CapPowerEnPowered = false;
+        digitalWrite(PINGEQUA_M5CAP_POWER_EN_PIN, LOW);
+        pinMode(PINGEQUA_M5CAP_POWER_EN_PIN, INPUT);
+        pinMode(PINGEQUA_HYDRA_NRF24_CE_PIN, INPUT);
+        const bool hydraUnprobed = ((s_advProbedMask & PINGEQUA_ADV_PROBE_BIT_HYDRA) == 0);
+        const bool capCcUnprobed = ((s_advProbedMask & PINGEQUA_ADV_PROBE_BIT_CAP_CC) == 0);
+        pinMode(PINGEQUA_HYDRA_CC1101_CS_PIN, hydraUnprobed ? INPUT_PULLUP : INPUT);
+        if (bruceConfigPins.rfModule != CC1101_SPI_MODULE ||
+            bruceConfigPins.CC1101_bus.cs != (gpio_num_t)PINGEQUA_M5CAP_CC1101_CS_PIN) {
+            pinMode(PINGEQUA_M5CAP_LORA_CS_PIN, (hydraUnprobed || capCcUnprobed) ? INPUT_PULLUP : INPUT);
+        }
+        if (bruceConfigPins.rfidModule != ST25R3916_SPI_MODULE && !pingequaHydraIsActive()) {
+            pinMode(PINGEQUA_HYDRA_NRF24_CS_PIN, (hydraUnprobed || capCcUnprobed) ? INPUT_PULLUP : INPUT);
+        }
+        if (hasUnpluggedDiySnapshot) {
+            bruceConfigPins = savedDiy;
+            if (isSafeAdvDiyCc1101Bus(savedDiy.CC1101_bus)) {
+                initCC1101once(acquireSPIBus(
+                    savedDiy.CC1101_bus.sck,
+                    savedDiy.CC1101_bus.miso,
+                    savedDiy.CC1101_bus.mosi
+                ));
+            }
+        } else if (hasManualEmptySnapshot) {
+            bruceConfigPins = savedManual;
+            if (isSafeAdvDiyCc1101Bus(savedManual.CC1101_bus)) {
+                initCC1101once(acquireSPIBus(
+                    savedManual.CC1101_bus.sck,
+                    savedManual.CC1101_bus.miso,
+                    savedManual.CC1101_bus.mosi
+                ));
+            }
+        }
+        deassertSdCardCs();
+        s_advProbedMask |= PINGEQUA_ADV_PROBE_BIT_LORA;
+        if (s_lastAdvCapDetect == PingequaAdvCapDetectResult::M5_CAP_LORA_1262) {
+            s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
+        }
         return s_lastAdvCapDetect;
     }
 
@@ -1050,6 +1132,7 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
         ));
         persistIfChanged();
         s_lastAdvCapDetect = PingequaAdvCapDetectResult::M5_CAP_CC1101;
+        s_advProbedMask = PINGEQUA_ADV_PROBE_MASK_ALL;
         Serial.printf(
             "[CAP_DETECT] result=M5_CAP_CC1101 freq=%.2f elapsed=%luus\n",
             (double)bruceConfigPins.rfFreq,
@@ -1080,7 +1163,8 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
             ));
         }
         s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
-        if (!isMenuRefresh) {
+        s_advProbedMask = PINGEQUA_ADV_PROBE_MASK_ALL;
+        if (!useFastRefresh) {
             Serial.printf("[CAP_DETECT] result=NONE elapsed=%luus\n", (unsigned long)(micros() - t0));
         }
         return s_lastAdvCapDetect;
@@ -1096,6 +1180,7 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
             ));
         }
         s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
+        s_advProbedMask = PINGEQUA_ADV_PROBE_MASK_ALL;
         return s_lastAdvCapDetect;
     }
 
@@ -1124,13 +1209,15 @@ static PingequaAdvCapDetectResult runAdvCapDetectEngine(bool isMenuRefresh, Boar
 
     persistIfChanged();
     s_lastAdvCapDetect = PingequaAdvCapDetectResult::NONE;
-    if (!isMenuRefresh) {
+    s_advProbedMask = PINGEQUA_ADV_PROBE_MASK_ALL;
+    if (!useFastRefresh) {
         Serial.printf("[CAP_DETECT] result=NONE elapsed=%luus\n", (unsigned long)(micros() - t0));
     }
     return s_lastAdvCapDetect;
 }
 
 PingequaAdvCapDetectResult pingequaAdvAutoDetectCaps() {
+    s_advProbedMask = 0;
     return runAdvCapDetectEngine(false, BoardRadioMenu::RF);
 }
 
@@ -1138,9 +1225,11 @@ void pingequaAdvRefreshCaps(BoardRadioMenu menu) {
     runAdvCapDetectEngine(true, menu);
 }
 
-void pingequaHydraPostSetup() {
+void pingequaAdvEnsureProbed(BoardRadioMenu menu) {
     if (!UseTCA8418) return;
-    pingequaAdvAutoDetectCaps();
+    const uint8_t req = advRequiredProbeBits(menu);
+    if ((s_advProbedMask & req) == req) return;
+    runAdvCapDetectEngine(true, menu);
 }
 
 #if !defined(LITE_VERSION)
@@ -1148,6 +1237,14 @@ int boardLoraBusyPin() { return UseTCA8418 ? PINGEQUA_M5CAP_LORA_BUSY_PIN : GPIO
 
 bool prepareBoardLoRaRadio() {
     if (!UseTCA8418) return true;
+    pingequaAdvEnsureProbed(BoardRadioMenu::LORA);
+    if (bruceConfigPins.LoRa_bus.cs == (gpio_num_t)PINGEQUA_M5CAP_LORA_CS_PIN &&
+        s_lastAdvCapDetect != PingequaAdvCapDetectResult::M5_CAP_LORA_1262 &&
+        (s_advProbedMask & (PINGEQUA_ADV_PROBE_BIT_HYDRA | PINGEQUA_ADV_PROBE_BIT_CAP_CC)) !=
+            (PINGEQUA_ADV_PROBE_BIT_HYDRA | PINGEQUA_ADV_PROBE_BIT_CAP_CC)) {
+        // Verify neither Hydra RF (GDO0=G5) nor official M5 Cap CC1101 (CS=G5) occupies G5 before RadioLib drives LoRa CS=G5.
+        pingequaAdvEnsureProbed(BoardRadioMenu::RF);
+    }
     // Refuse to drive LoRa CS=G5 if an incompatible SubGHz Cap (Hydra GDO0=G5 or M5 Cap CC1101 CS=G5) is active!
     if (bruceConfigPins.LoRa_bus.cs == (gpio_num_t)PINGEQUA_M5CAP_LORA_CS_PIN &&
         (pingequaHydraIsActive() ||
@@ -1163,13 +1260,14 @@ bool prepareBoardLoRaRadio() {
 }
 
 const char *boardDefaultLoraRadio() {
-    return (UseTCA8418 && s_lastAdvCapDetect == PingequaAdvCapDetectResult::M5_CAP_LORA_1262) ? "SX1262"
-                                                                                              : nullptr;
+    if (!UseTCA8418) return nullptr;
+    pingequaAdvEnsureProbed(BoardRadioMenu::LORA);
+    return (s_lastAdvCapDetect == PingequaAdvCapDetectResult::M5_CAP_LORA_1262) ? "SX1262" : nullptr;
 }
 
 const char *boardDefaultLoraFrequency() {
-    return (UseTCA8418 && s_lastAdvCapDetect == PingequaAdvCapDetectResult::M5_CAP_LORA_1262)
-               ? "868000000.00"
-               : nullptr;
+    if (!UseTCA8418) return nullptr;
+    pingequaAdvEnsureProbed(BoardRadioMenu::LORA);
+    return (s_lastAdvCapDetect == PingequaAdvCapDetectResult::M5_CAP_LORA_1262) ? "868000000.00" : nullptr;
 }
 #endif

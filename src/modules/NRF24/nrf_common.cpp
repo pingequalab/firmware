@@ -56,6 +56,7 @@ static const BruceConfigPins::SPIPinPreset *findNrf24HookPreset() {
 }
 
 void nrf_prepare_bus() {
+    boardEnsureRadiosProbed(BoardRadioMenu::NRF24);
     const BruceConfigPins::SPIPinPreset *preset = findNrf24HookPreset();
     if (preset && preset->onNrf24Enter) preset->onNrf24Enter();
 
@@ -139,6 +140,7 @@ bool nrf_start(NRF24_MODE mode) {
 }
 
 NRF24_MODE nrf_setMode() {
+    boardEnsureRadiosProbed(BoardRadioMenu::NRF24);
     NRF24_MODE mode = NRF_MODE_DISABLED;
     bool nrfSPI = true;
     bool nrfUART = true;

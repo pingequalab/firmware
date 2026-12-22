@@ -39,14 +39,19 @@ enum class PingequaAdvCapDetectResult : uint8_t {
     M5_CAP_CC1101 = 4,
 };
 
-bool pingequaHydraProbeAdvTca8418();
-void pingequaHydraPreStorageSetup();
+#define PINGEQUA_ADV_PROBE_BIT_HYDRA 0x01
+#define PINGEQUA_ADV_PROBE_BIT_LORA 0x02
+#define PINGEQUA_ADV_PROBE_BIT_CAP_CC 0x04
+#define PINGEQUA_ADV_PROBE_MASK_ALL 0x07
+
 void pingequaHydraRegisterPresets();
-void pingequaHydraPostSetup();
 bool pingequaHydraIsActive();
 PingequaAdvCapDetectResult pingequaAdvAutoDetectCaps();
 void pingequaAdvRefreshCaps(BoardRadioMenu menu);
+void pingequaAdvEnsureProbed(BoardRadioMenu menu);
 PingequaAdvCapDetectResult pingequaAdvGetLastDetectedCap();
+uint8_t pingequaAdvGetProbedMask();
+void pingequaAdvResetProbeState();
 
 void pingequaHydraOnSelect();
 void pingequaHydraOnDeselect();
